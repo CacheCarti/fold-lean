@@ -4,7 +4,10 @@ import FoldLean.Proofs
 import FoldLean.Bridge
 import FoldLean.BitVec
 import FoldLean.BitVecProofs
+import FoldLean.Det
+import FoldLean.DetProofs
 import FoldLean.Tactic
+
 
 
 

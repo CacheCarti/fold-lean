@@ -6,6 +6,8 @@ import FoldLean.Proofs
 import FoldLean.Bridge
 import FoldLean.BitVec
 import FoldLean.BitVecProofs
+import FoldLean.Det
+import FoldLean.DetProofs
 
 namespace FoldLean.Tactic
 
@@ -514,4 +516,28 @@ elab "fold_bv_mul" : tactic => withMainContext do
           return
   throwError "fold_bv_mul: expected goal `evalBits env zBits = evalBits env aBits * evalBits env bBits` or `verifyMulExact ... = true`"
 
+/--
+`fold_det` discharges determinant, Dodgson condensation / Desnanot-Jacobi,
+Eagon-Northcott Laplace syzygy, and Grassmannian Plücker identities over `Rat`.
+-/
+elab "fold_det" : tactic => withMainContext do
+  try
+    evalTactic (← `(tactic| first
+      | exact FoldLean.Det.desnanot_jacobi_4x4 _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+      | exact FoldLean.Det.desnanot_jacobi_3x3 _ _ _ _ _ _ _ _ _
+      | exact FoldLean.Det.plucker_3x6 _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+      | exact FoldLean.Det.plucker_2x4 _ _ _ _ _ _ _ _
+      | exact FoldLean.Det.eagon_northcott_syzygy_5x6 _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+      | exact FoldLean.Det.eagon_northcott_syzygy_4x5 _ _ _ _ _ _ _ _ _ _ _ _
+      | exact FoldLean.Det.eagon_northcott_syzygy_3x4 _ _ _ _ _ _
+      | exact FoldLean.Det.det4_identical_rows _ _ _ _ _ _ _ _ _ _ _ _
+      | exact FoldLean.Det.det3_identical_rows _ _ _ _ _ _
+      | exact FoldLean.Det.det2_identical_rows _ _
+      | (simp only [FoldLean.Det.det4, FoldLean.Det.det3, FoldLean.Det.det2]; grind)))
+    return
+  catch _ =>
+    pure ()
+  evalTactic (← `(tactic| simp only [FoldLean.Det.det4, FoldLean.Det.det3, FoldLean.Det.det2]; grind))
+
 end FoldLean.Tactic
+

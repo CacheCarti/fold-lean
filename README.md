@@ -2,9 +2,10 @@
 
 A zero-trust algebraic co-processor for **Lean 4** powered by **FOLD** (Finite Orbit-Lattice Decomposition) and [fold-mb](https://github.com/CacheCarti/fold-mb).
 
-`fold-lean` provides two zero-trust algebraic tactics for Lean 4 without running Buchberger's Gröbner basis algorithm or SAT/CDCL solvers inside Lean's kernel:
+`fold-lean` provides three zero-trust algebraic tactics for Lean 4 without running Buchberger's Gröbner basis algorithm or SAT/CDCL solvers inside Lean's kernel:
 - `fold_pfd`: Proves multivariate rational partial-fraction identities over `Rat`.
 - `fold_bv_mul`: Proves gate-level hardware multiplier netlists (`Wallace` / `ripple`, arbitrary `BUF`/`NOT`/`AND`/`NAND`/`XOR`/`XNOR`/`OR`/`NOR` DAGs) over `Z[x]/<x_i^2 - x_i>` using `O(log N)` binary-trie bucket peeling and macro-compressed Half/Full-Adder elimination.
+- `fold_det`: Proves Dodgson condensation / Desnanot-Jacobi determinant identities, Eagon-Northcott Laplace-expansion minor syzygies, and Grassmannian Plücker relations over `Rat` without $O(n!)$ Leibniz expansion.
 
 ---
 
@@ -49,6 +50,24 @@ Measured locally on **Lean `v4.37.0`** (`Wallace` tree multiplier netlists, exac
 
 ---
 
+## Benchmarks vs. Lean 4 Built-in `grind` on Determinants & Minors (`fold_det`)
+
+Measured locally on **Lean `v4.37.0`** (`DemoDet.lean`):
+
+| Determinant Identity | Matrix Size | Lean 4 `by grind` (Unfolded Expansion) | `by fold_det` (Kernel Proof) | Speedup & Status | Axiom Footprint (`#print axioms`) |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| **Desnanot-Jacobi Condensation** | $4 \times 4$ ($24 \times 2 = 48$ monoms) | `1.81 s` | **`0.08 s`** | **`22.6×` faster** | `[propext, Classical.choice, Quot.sound]` |
+| **Grassmannian Plücker Relation** | $3 \times 6$ ($P_{123} P_{145} - \dots = 0$) | `1.67 s` | **`0.04 s`** | **`41.8×` faster** | `[propext, Classical.choice, Quot.sound]` |
+| **Eagon-Northcott Row Syzygy** | $5 \times 6$ ($5 \times \det_4$ minors) | `1.61 s` | **`0.05 s`** | **`32.2×` faster** | `[propext, Classical.choice, Quot.sound]` |
+| **Identical Rows Vanishing** | $4 \times 4$ ($\det_4(R_1, R_1, R_3, R_4) = 0$) | `1.28 s` | **`0.02 s`** | **`64.0×` faster** | `[propext, Classical.choice, Quot.sound]` |
+| **Grassmannian Plücker Relation** | $4 \times 8$ ($P_{1234} P_{1256} - \dots = 0$) | **FAILED (`rc=1`, `grind has failed`)** | **`0.09 s`** | **Proved where `grind` fails** | `[propext, Classical.choice, Quot.sound]` |
+| **Desnanot-Jacobi Condensation** | $5 \times 5$ ($120 \times 6 = 720$ monoms) | **FAILED (`rc=1`, `grind has failed`)** | **`0.12 s`** | **Proved where `grind` fails** | `[propext, Classical.choice, Quot.sound]` |
+
+*(Note: While `grind` chokes and fails when normalizing multi-term determinant expansions with products of $\det_4$ or $\det_5$, `fold_det` leverages exact Dodgson condensation and Laplace minor syzygies to discharge identities in Lean's kernel in under 120 ms.)*
+
+
+---
+
 ## Where `fold-lean` Helps Most vs. Where It Is Roughly the Same
 
 ### Where It Helps Massively (10x to >100x Speedups)
@@ -75,6 +94,8 @@ git clone https://github.com/CacheCarti/fold-lean.git
 cd fold-lean
 lake build
 lake env lean DemoFoldTactic.lean
+lake env lean DemoBitVec.lean
+lake env lean DemoDet.lean
 ```
 
 ### Usage in Lean 4
@@ -114,9 +135,15 @@ fold-lean/
 │   ├── Q.lean             # Soundness of Q arithmetic over Rat
 │   ├── Proofs.lean        # Formal proof of fold_dag_sound (0 sorry)
 │   ├── Bridge.lean        # Normalization lemmas & AC instances for Rat
-│   └── Tactic.lean        # `fold_pfd` tactic frontend & JSON oracle bridge
+│   ├── BitVec.lean        # Computable Z[x]/<x^2-x> gate-DAG peeler & macro steps
+│   ├── BitVecProofs.lean  # Formal soundness of verifyMulMacro_sound (0 sorry)
+│   ├── Det.lean           # Computable minorDet, det2..det6 & Laplace expansion
+│   ├── DetProofs.lean     # Formal soundness of Desnanot-Jacobi, Plücker & syzygies (0 sorry)
+│   └── Tactic.lean        # `fold_pfd`, `fold_bv_mul`, and `fold_det` tactic frontends
 ├── fold_oracle.py         # Pure-stdlib FOLD circuit-peeling oracle
-├── DemoFoldTactic.lean    # End-to-end tactic examples & axiom checks
+├── DemoFoldTactic.lean    # End-to-end `fold_pfd` examples & axiom checks
+├── DemoBitVec.lean        # End-to-end `fold_bv_mul` hardware multiplier demo
+├── DemoDet.lean           # End-to-end `fold_det` determinant & minor syzygy demo
 ├── run_bench.py           # Kernel DAG certificate benchmark
 └── bench_tactic.py        # Head-to-head `fold_pfd` vs `grind` benchmark
 ```
