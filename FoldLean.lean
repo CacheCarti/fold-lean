@@ -6,6 +6,8 @@ import FoldLean.BitVec
 import FoldLean.BitVecProofs
 import FoldLean.Det
 import FoldLean.DetProofs
+import FoldLean.DetPoly
+import FoldLean.DetPolyProofs
 import FoldLean.Tactic
 
 

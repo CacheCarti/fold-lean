@@ -1,6 +1,8 @@
 import FoldLean
-
 open FoldLean.Det
+set_option maxRecDepth 200000
+set_option maxHeartbeats 2000000
+
 
 /-!
 # DemoDet: Zero-Trust Determinantal Syzygies & Minor Identities (`by fold_det`)
@@ -51,3 +53,39 @@ theorem demo_det4_identical_rows (a b c d e f g h i j k l : Rat) :
   fold_det
 
 #print axioms demo_det4_identical_rows
+
+-- 5. 4x8 Grassmannian Plücker relation (where Lean 4's built-in `grind` FAILS):
+--    P_{1234} P_{1256} - P_{1235} P_{1246} + P_{1236} P_{1245} = 0
+theorem demo_plucker_4x8 (
+    a1 a2 a3 a4 a5 a6
+    b1 b2 b3 b4 b5 b6
+    c1 c2 c3 c4 c5 c6
+    d1 d2 d3 d4 d5 d6 : Rat) :
+    det4 a1 a2 a3 a4 b1 b2 b3 b4 c1 c2 c3 c4 d1 d2 d3 d4 *
+      det4 a1 a2 a5 a6 b1 b2 b5 b6 c1 c2 c5 c6 d1 d2 d5 d6 -
+    det4 a1 a2 a3 a5 b1 b2 b3 b5 c1 c2 c3 c5 d1 d2 d3 d5 *
+      det4 a1 a2 a4 a6 b1 b2 b4 b6 c1 c2 c4 c6 d1 d2 d4 d6 +
+    det4 a1 a2 a3 a6 b1 b2 b3 b6 c1 c2 c3 c6 d1 d2 d3 d6 *
+      det4 a1 a2 a4 a5 b1 b2 b4 b5 c1 c2 c4 c5 d1 d2 d4 d5 = 0 := by
+  fold_det
+
+#print axioms demo_plucker_4x8
+
+-- 6. 5x5 Desnanot-Jacobi condensation (where Lean 4's built-in `grind` FAILS):
+--    det5 * det3(int) = det4(NW) * det4(SE) - det4(NE) * det4(SW)
+theorem demo_dj_5x5 (
+    a11 a12 a13 a14 a15
+    a21 a22 a23 a24 a25
+    a31 a32 a33 a34 a35
+    a41 a42 a43 a44 a45
+    a51 a52 a53 a54 a55 : Rat) :
+    det5 a11 a12 a13 a14 a15 a21 a22 a23 a24 a25 a31 a32 a33 a34 a35
+         a41 a42 a43 a44 a45 a51 a52 a53 a54 a55 *
+      det3 a22 a23 a24 a32 a33 a34 a42 a43 a44 =
+    det4 a11 a12 a13 a14 a21 a22 a23 a24 a31 a32 a33 a34 a41 a42 a43 a44 *
+      det4 a22 a23 a24 a25 a32 a33 a34 a35 a42 a43 a44 a45 a52 a53 a54 a55 -
+    det4 a12 a13 a14 a15 a22 a23 a24 a25 a32 a33 a34 a35 a42 a43 a44 a45 *
+      det4 a21 a22 a23 a24 a31 a32 a33 a34 a41 a42 a43 a44 a51 a52 a53 a54 := by
+  fold_det
+
+#print axioms demo_dj_5x5

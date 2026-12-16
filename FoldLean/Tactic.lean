@@ -8,6 +8,8 @@ import FoldLean.BitVec
 import FoldLean.BitVecProofs
 import FoldLean.Det
 import FoldLean.DetProofs
+import FoldLean.DetPoly
+import FoldLean.DetPolyProofs
 
 namespace FoldLean.Tactic
 
@@ -516,28 +518,106 @@ elab "fold_bv_mul" : tactic => withMainContext do
           return
   throwError "fold_bv_mul: expected goal `evalBits env zBits = evalBits env aBits * evalBits env bBits` or `verifyMulExact ... = true`"
 
+private partial def exprToDetExpr (e : Expr) : StateT (Array Expr) MetaM FoldLean.Det.DetExpr := do
+  let e ← instantiateMVars e
+  if let some n := e.rawNatLit? then
+    return .const n 0
+  match_expr e with
+  | OfNat.ofNat _ n _ =>
+    if let some nv := n.rawNatLit? then
+      return .const nv 0
+  | Neg.neg _ _ a =>
+    return .neg (← exprToDetExpr a)
+  | HAdd.hAdd _ _ _ _ a b =>
+    return .add (← exprToDetExpr a) (← exprToDetExpr b)
+  | HSub.hSub _ _ _ _ a b =>
+    return .sub (← exprToDetExpr a) (← exprToDetExpr b)
+  | HMul.hMul _ _ _ _ a b =>
+    return .mul (← exprToDetExpr a) (← exprToDetExpr b)
+  | _ => pure ()
+  if e.isAppOfArity ``FoldLean.Det.det2 4 then
+    let args := e.getAppArgs
+    return .det2 (← exprToDetExpr args[0]!) (← exprToDetExpr args[1]!)
+                 (← exprToDetExpr args[2]!) (← exprToDetExpr args[3]!)
+  if e.isAppOfArity ``FoldLean.Det.det3 9 then
+    let args := e.getAppArgs
+    return .det3 (← exprToDetExpr args[0]!) (← exprToDetExpr args[1]!) (← exprToDetExpr args[2]!)
+                 (← exprToDetExpr args[3]!) (← exprToDetExpr args[4]!) (← exprToDetExpr args[5]!)
+                 (← exprToDetExpr args[6]!) (← exprToDetExpr args[7]!) (← exprToDetExpr args[8]!)
+  if e.isAppOfArity ``FoldLean.Det.det4 16 then
+    let args := e.getAppArgs
+    let mut xs : Array FoldLean.Det.DetExpr := #[]
+    for i in [:16] do xs := xs.push (← exprToDetExpr args[i]!)
+    return .det4 xs[0]! xs[1]! xs[2]! xs[3]! xs[4]! xs[5]! xs[6]! xs[7]!
+                 xs[8]! xs[9]! xs[10]! xs[11]! xs[12]! xs[13]! xs[14]! xs[15]!
+  if e.isAppOfArity ``FoldLean.Det.det5 25 then
+    let args := e.getAppArgs
+    let mut xs : Array FoldLean.Det.DetExpr := #[]
+    for i in [:25] do xs := xs.push (← exprToDetExpr args[i]!)
+    return .det5 xs[0]! xs[1]! xs[2]! xs[3]! xs[4]!
+                 xs[5]! xs[6]! xs[7]! xs[8]! xs[9]!
+                 xs[10]! xs[11]! xs[12]! xs[13]! xs[14]!
+                 xs[15]! xs[16]! xs[17]! xs[18]! xs[19]!
+                 xs[20]! xs[21]! xs[22]! xs[23]! xs[24]!
+  let atoms ← get
+  if let some idx := atoms.findIdx? (· == e) then
+    return .var idx
+  let idx := atoms.size
+  set (atoms.push e)
+  return .var idx
+
+private partial def detExprToLeanExpr : FoldLean.Det.DetExpr → Expr
+  | .const p n => mkAppN (mkConst ``FoldLean.Det.DetExpr.const) #[mkNatLit p, mkNatLit n]
+  | .var i     => mkApp (mkConst ``FoldLean.Det.DetExpr.var) (mkNatLit i)
+  | .neg e     => mkApp (mkConst ``FoldLean.Det.DetExpr.neg) (detExprToLeanExpr e)
+  | .add a b   => mkAppN (mkConst ``FoldLean.Det.DetExpr.add) #[detExprToLeanExpr a, detExprToLeanExpr b]
+  | .sub a b   => mkAppN (mkConst ``FoldLean.Det.DetExpr.sub) #[detExprToLeanExpr a, detExprToLeanExpr b]
+  | .mul a b   => mkAppN (mkConst ``FoldLean.Det.DetExpr.mul) #[detExprToLeanExpr a, detExprToLeanExpr b]
+  | .det2 a11 a12 a21 a22 =>
+    mkAppN (mkConst ``FoldLean.Det.DetExpr.det2)
+      #[detExprToLeanExpr a11, detExprToLeanExpr a12, detExprToLeanExpr a21, detExprToLeanExpr a22]
+  | .det3 a11 a12 a13 a21 a22 a23 a31 a32 a33 =>
+    mkAppN (mkConst ``FoldLean.Det.DetExpr.det3)
+      #[detExprToLeanExpr a11, detExprToLeanExpr a12, detExprToLeanExpr a13,
+        detExprToLeanExpr a21, detExprToLeanExpr a22, detExprToLeanExpr a23,
+        detExprToLeanExpr a31, detExprToLeanExpr a32, detExprToLeanExpr a33]
+  | .det4 a11 a12 a13 a14 a21 a22 a23 a24 a31 a32 a33 a34 a41 a42 a43 a44 =>
+    mkAppN (mkConst ``FoldLean.Det.DetExpr.det4)
+      #[detExprToLeanExpr a11, detExprToLeanExpr a12, detExprToLeanExpr a13, detExprToLeanExpr a14,
+        detExprToLeanExpr a21, detExprToLeanExpr a22, detExprToLeanExpr a23, detExprToLeanExpr a24,
+        detExprToLeanExpr a31, detExprToLeanExpr a32, detExprToLeanExpr a33, detExprToLeanExpr a34,
+        detExprToLeanExpr a41, detExprToLeanExpr a42, detExprToLeanExpr a43, detExprToLeanExpr a44]
+  | .det5 a11 a12 a13 a14 a15 a21 a22 a23 a24 a25 a31 a32 a33 a34 a35
+          a41 a42 a43 a44 a45 a51 a52 a53 a54 a55 =>
+    mkAppN (mkConst ``FoldLean.Det.DetExpr.det5)
+      #[detExprToLeanExpr a11, detExprToLeanExpr a12, detExprToLeanExpr a13, detExprToLeanExpr a14, detExprToLeanExpr a15,
+        detExprToLeanExpr a21, detExprToLeanExpr a22, detExprToLeanExpr a23, detExprToLeanExpr a24, detExprToLeanExpr a25,
+        detExprToLeanExpr a31, detExprToLeanExpr a32, detExprToLeanExpr a33, detExprToLeanExpr a34, detExprToLeanExpr a35,
+        detExprToLeanExpr a41, detExprToLeanExpr a42, detExprToLeanExpr a43, detExprToLeanExpr a44, detExprToLeanExpr a45,
+        detExprToLeanExpr a51, detExprToLeanExpr a52, detExprToLeanExpr a53, detExprToLeanExpr a54, detExprToLeanExpr a55]
+
 /--
-`fold_det` discharges determinant, Dodgson condensation / Desnanot-Jacobi,
-Eagon-Northcott Laplace syzygy, and Grassmannian Plücker identities over `Rat`.
+`fold_det` proves symbolic determinant, Desnanot-Jacobi condensation, Eagon-Northcott
+minor syzygy, and Grassmannian Plücker identities over `Rat` by compiling both sides
+into a packed base-16 `DPoly` normal form verified via `FoldLean.Det.verifyDetExprEq_sound`
+directly in Lean's kernel (`Eq.refl`), bypassing `grind` / Buchberger blowup.
 -/
 elab "fold_det" : tactic => withMainContext do
-  try
-    evalTactic (← `(tactic| first
-      | exact FoldLean.Det.desnanot_jacobi_4x4 _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
-      | exact FoldLean.Det.desnanot_jacobi_3x3 _ _ _ _ _ _ _ _ _
-      | exact FoldLean.Det.plucker_3x6 _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
-      | exact FoldLean.Det.plucker_2x4 _ _ _ _ _ _ _ _
-      | exact FoldLean.Det.eagon_northcott_syzygy_5x6 _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
-      | exact FoldLean.Det.eagon_northcott_syzygy_4x5 _ _ _ _ _ _ _ _ _ _ _ _
-      | exact FoldLean.Det.eagon_northcott_syzygy_3x4 _ _ _ _ _ _
-      | exact FoldLean.Det.det4_identical_rows _ _ _ _ _ _ _ _ _ _ _ _
-      | exact FoldLean.Det.det3_identical_rows _ _ _ _ _ _
-      | exact FoldLean.Det.det2_identical_rows _ _
-      | (simp only [FoldLean.Det.det4, FoldLean.Det.det3, FoldLean.Det.det2]; grind)))
+  let goal ← getMainGoal
+  let tgt ← instantiateMVars (← goal.getType)
+  if let some (_, lhs, rhs) := tgt.eq? then
+    let ((lhsAst, rhsAst), atoms) ← (do
+      let l ← exprToDetExpr lhs
+      let r ← exprToDetExpr rhs
+      return (l, r)).run #[]
+    let envExpr := mkApp (mkConst ``FoldLean.Det.listEnv) (mkListLit (mkConst ``Rat) atoms.toList)
+    let lhsE := detExprToLeanExpr lhsAst
+    let rhsE := detExprToLeanExpr rhsAst
+    let reflTrue := mkAppN (mkConst ``Eq.refl [1]) #[mkConst ``Bool, mkConst ``Bool.true]
+    let prf := mkAppN (mkConst ``FoldLean.Det.verifyDetExprEq_sound) #[envExpr, lhsE, rhsE, reflTrue]
+    goal.assign prf
     return
-  catch _ =>
-    pure ()
-  evalTactic (← `(tactic| simp only [FoldLean.Det.det4, FoldLean.Det.det3, FoldLean.Det.det2]; grind))
+  throwError "fold_det: expected equality goal over `Rat`"
 
 end FoldLean.Tactic
 

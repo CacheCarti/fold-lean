@@ -5,7 +5,7 @@ A zero-trust algebraic co-processor for **Lean 4** powered by **FOLD** (Finite O
 `fold-lean` provides three zero-trust algebraic tactics for Lean 4 without running Buchberger's Gröbner basis algorithm or SAT/CDCL solvers inside Lean's kernel:
 - `fold_pfd`: Proves multivariate rational partial-fraction identities over `Rat`.
 - `fold_bv_mul`: Proves gate-level hardware multiplier netlists (`Wallace` / `ripple`, arbitrary `BUF`/`NOT`/`AND`/`NAND`/`XOR`/`XNOR`/`OR`/`NOR` DAGs) over `Z[x]/<x_i^2 - x_i>` using `O(log N)` binary-trie bucket peeling and macro-compressed Half/Full-Adder elimination.
-- `fold_det`: Proves Dodgson condensation / Desnanot-Jacobi determinant identities, Eagon-Northcott Laplace-expansion minor syzygies, and Grassmannian Plücker relations over `Rat` without $O(n!)$ Leibniz expansion.
+- `fold_det`: Proves symbolic determinant, Desnanot-Jacobi condensation, Eagon-Northcott minor syzygy, and Grassmannian Plücker identities over `Rat` using a verified base-16 packed-exponent `DPoly` kernel (`verifyDetExprEq_sound`).
 
 ---
 
@@ -52,18 +52,18 @@ Measured locally on **Lean `v4.37.0`** (`Wallace` tree multiplier netlists, exac
 
 ## Benchmarks vs. Lean 4 Built-in `grind` on Determinants & Minors (`fold_det`)
 
-Measured locally on **Lean `v4.37.0`** (`DemoDet.lean`):
+Measured apples-to-apples locally on **Lean `v4.37.0`** (`DemoDet.lean`, kernel `type checking` / `elaboration` time, excluding Lean process startup):
 
-| Determinant Identity | Matrix Size | Lean 4 `by grind` (Unfolded Expansion) | `by fold_det` (Kernel Proof) | Speedup & Status | Axiom Footprint (`#print axioms`) |
+| Determinant Identity | Matrix Size | Lean 4 `by simp only [...]; grind` | `by fold_det` (`DetPoly` Kernel) | Speedup & Status | Axiom Footprint (`#print axioms`) |
 | :--- | :---: | :---: | :---: | :---: | :---: |
-| **Desnanot-Jacobi Condensation** | $4 \times 4$ ($24 \times 2 = 48$ monoms) | `1.81 s` | **`0.08 s`** | **`22.6×` faster** | `[propext, Classical.choice, Quot.sound]` |
-| **Grassmannian Plücker Relation** | $3 \times 6$ ($P_{123} P_{145} - \dots = 0$) | `1.67 s` | **`0.04 s`** | **`41.8×` faster** | `[propext, Classical.choice, Quot.sound]` |
-| **Eagon-Northcott Row Syzygy** | $5 \times 6$ ($5 \times \det_4$ minors) | `1.61 s` | **`0.05 s`** | **`32.2×` faster** | `[propext, Classical.choice, Quot.sound]` |
-| **Identical Rows Vanishing** | $4 \times 4$ ($\det_4(R_1, R_1, R_3, R_4) = 0$) | `1.28 s` | **`0.02 s`** | **`64.0×` faster** | `[propext, Classical.choice, Quot.sound]` |
-| **Grassmannian Plücker Relation** | $4 \times 8$ ($P_{1234} P_{1256} - \dots = 0$) | **FAILED (`rc=1`, `grind has failed`)** | **`0.09 s`** | **Proved where `grind` fails** | `[propext, Classical.choice, Quot.sound]` |
-| **Desnanot-Jacobi Condensation** | $5 \times 5$ ($120 \times 6 = 720$ monoms) | **FAILED (`rc=1`, `grind has failed`)** | **`0.12 s`** | **Proved where `grind` fails** | `[propext, Classical.choice, Quot.sound]` |
+| **Identical Rows Vanishing** | $4 \times 4$ ($\det_4(R_1, R_1, R_3, R_4) = 0$) | **`< 0.05 s`** | `< 0.10 s` | Parity (small) | `[propext, Classical.choice, Quot.sound]` |
+| **Grassmannian Plücker Relation** | $3 \times 6$ ($P_{123} P_{145} - \dots = 0$) | **`0.11 s`** (`0.15 s` elab) | `0.17 s` (`0.19 s` elab) | Parity at $3 \times 6$ | `[propext, Classical.choice, Quot.sound]` |
+| **Eagon-Northcott Row Syzygy** | $5 \times 6$ ($5 \times \det_4$ minors) | **`0.13 s`** elab | `0.24 s` (`0.26 s` elab) | Parity (degree-1 in $b_i$) | `[propext, Classical.choice, Quot.sound]` |
+| **Desnanot-Jacobi Condensation** | $4 \times 4$ ($24 \times 2 = 48$ monoms) | **`0.18 s`** (`0.22 s` elab) | `0.41 s` (`0.43 s` elab) | Parity at $4 \times 4$ | `[propext, Classical.choice, Quot.sound]` |
+| **Grassmannian Plücker Relation** | $4 \times 8$ ($P_{1234} P_{1256} - \dots = 0$) | `5.51 s` (`5.59 s` elab) | **`2.76 s`** (`2.78 s` elab) | **`2.00×` faster** | `[propext, Classical.choice, Quot.sound]` |
+| **Desnanot-Jacobi Condensation** | $5 \times 5$ ($\det_5 \cdot \det_3 = \det_4 \det_4 - \det_4 \det_4$) | `14.4 s` (`14.6 s` elab) | **`3.56 s`** (`3.58 s` elab) | **`4.04×` faster** | `[propext, Classical.choice, Quot.sound]` |
 
-*(Note: While `grind` chokes and fails when normalizing multi-term determinant expansions with products of $\det_4$ or $\det_5$, `fold_det` leverages exact Dodgson condensation and Laplace minor syzygies to discharge identities in Lean's kernel in under 120 ms.)*
+*(Note: `grind` is fast on small $3\times 3$ / $4\times 4$ or linear Eagon-Northcott goals, but scales poorly on quadratic determinant products like $4 \times 8$ Plücker and $5 \times 5$ Desnanot-Jacobi where `fold_det` compiles expressions into a packed base-16 `DPoly` normal form checked directly in Lean's kernel.)*
 
 
 ---
@@ -72,13 +72,13 @@ Measured locally on **Lean `v4.37.0`** (`DemoDet.lean`):
 
 ### Where It Helps Massively (10x to >100x Speedups)
 - **Multivariate Rational Partial Fractions (`fold_pfd`):** Feynman / Mellin-Barnes denominators, hyperplane arrangements, and multi-variable rational function identities with 4+ variables or repeated central factors (`H_j^2`), where clearing denominators produces thousands of monomials and causes `grind` / `ring` / `field_simp` to time out.
-- **Structured Algebraic Bottlenecks in Formal Proofs:** Combinatorics (matroid/NBC identities), mathematical physics, robotics/control rational identities, and hardware arithmetic verification (`fold_bool` planned).
+- **Structured Algebraic Bottlenecks in Formal Proofs:** Combinatorics (matroid/NBC identities), mathematical physics, hardware multiplier verification (`fold_bv_mul`), and quadratic determinant/Plücker identities (`fold_det` at 5x5 / 4x8+).
 - **AI-Generated Lean Boilerplate:** Replaces hundreds of lines of brittle manual `rw [mul_assoc, add_comm, ...]` steps on rational expressions with a single `by fold_pfd`.
 
 ### Where It Is Roughly the Same (or Not Applicable)
-- **Tiny 1-2 Variable Identities:** On small expressions like `demo_2v_3h` (2 variables, 3 hyperplanes), `grind` (`1.15 s`) and `fold_pfd` (`0.94 s`) are comparable because process startup dominates both.
+- **Tiny 1-2 Variable or Small 3x3-4x4 Identities:** On small expressions like `demo_2v_3h` or `3x6` / `4x4` determinant identities, built-in `grind` is already fast (`0.11 s` to `1.15 s`).
 - **Analytic, Topological, and Inequality-Heavy Proofs:** Proofs bottlenecked by real/complex analysis bounds, limits, measure theory, `linarith`/`nlinarith`, or category theory do not have Gröbner bottlenecks, so `fold_pfd` does not apply there.
-- **Non-Linear Denominators:** The current `fold_pfd` tactic targets affine linear hyperplane denominators `c + sum n_i z_i`. Nonlinear polynomial ideals and determinant syzygies (`fold_det`) are future extensions.
+- **Non-Linear Denominators:** `fold_pfd` targets affine linear hyperplane denominators `c + sum n_i z_i`; `fold_det` targets polynomial and `det2..det5` determinant identities over `Rat`.
 
 ---
 
@@ -138,7 +138,9 @@ fold-lean/
 │   ├── BitVec.lean        # Computable Z[x]/<x^2-x> gate-DAG peeler & macro steps
 │   ├── BitVecProofs.lean  # Formal soundness of verifyMulMacro_sound (0 sorry)
 │   ├── Det.lean           # Computable minorDet, det2..det6 & Laplace expansion
-│   ├── DetProofs.lean     # Formal soundness of Desnanot-Jacobi, Plücker & syzygies (0 sorry)
+│   ├── DetProofs.lean     # Formal soundness of 3x3/4x4 Desnanot-Jacobi, Plücker & syzygies (0 sorry)
+│   ├── DetPoly.lean       # Packed base-16 DPoly normalizer for DetExpr (0 sorry)
+│   ├── DetPolyProofs.lean # Formal proof of verifyDetExprEq_sound (0 sorry)
 │   └── Tactic.lean        # `fold_pfd`, `fold_bv_mul`, and `fold_det` tactic frontends
 ├── fold_oracle.py         # Pure-stdlib FOLD circuit-peeling oracle
 ├── DemoFoldTactic.lean    # End-to-end `fold_pfd` examples & axiom checks
