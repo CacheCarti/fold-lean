@@ -1,0 +1,368 @@
+import Lean.Elab.Tactic
+import Lean.Data.Json
+import FoldLean.Core
+import FoldLean.Q
+import FoldLean.Proofs
+import FoldLean.Bridge
+
+namespace FoldLean.Tactic
+
+open Lean Meta Elab Tactic
+
+/-- Affine vector `[c, n_1, ..., n_r]` represented as exact `(num, den)` pairs (`den > 0`). -/
+abbrev AffVec := Array (Int × Nat)
+
+private def ratGcd (a b : Nat) : Nat := Nat.gcd a b
+
+private def normPair (p : Int) (q : Nat) : Int × Nat :=
+  let q' := if q == 0 then 1 else q
+  let g := Nat.gcd p.natAbs q'
+  (p / (g : Int), q' / g)
+
+private def addPair (a b : Int × Nat) : Int × Nat :=
+  normPair (a.1 * (b.2 : Int) + b.1 * (a.2 : Int)) (a.2 * b.2)
+
+private def mulPair (a b : Int × Nat) : Int × Nat :=
+  normPair (a.1 * b.1) (a.2 * b.2)
+
+private def addVec (v1 v2 : AffVec) : AffVec :=
+  Array.zipWith addPair v1 v2
+
+private def scaleVec (s : Int × Nat) (v : AffVec) : AffVec :=
+  v.map (mulPair s ·)
+
+private partial def parseRatScalar? (e : Expr) : MetaM (Option (Int × Nat)) := do
+  let e ← instantiateMVars e
+  if let some n := e.rawNatLit? then
+    return some ((n : Int), 1)
+  match_expr e with
+  | OfNat.ofNat _ n _ =>
+    if let some nv := n.rawNatLit? then
+      return some ((nv : Int), 1)
+    return none
+  | Neg.neg _ _ a =>
+    let some p ← parseRatScalar? a | return none
+    return some (-p.1, p.2)
+  | HDiv.hDiv _ _ _ _ a b =>
+    let some pa ← parseRatScalar? a | return none
+    let some pb ← parseRatScalar? b | return none
+    if pb.1 == 0 then return none
+    let num := if pb.1 > 0 then pa.1 * (pb.2 : Int) else -(pa.1 * (pb.2 : Int))
+    return some (normPair num (pa.2 * pb.1.natAbs))
+  | _ => return none
+
+private partial def parseAffine? (vars : Array FVarId) (e : Expr) : MetaM (Option AffVec) := do
+  let len := vars.size + 1
+  let zeroVec : AffVec := Array.replicate len (0, 1)
+  let e ← instantiateMVars e
+  if let some sc ← parseRatScalar? e then
+    return some (zeroVec.set! 0 sc)
+  if e.isFVar then
+    let fv := e.fvarId!
+    if let some idx := vars.findIdx? (· == fv) then
+      return some (zeroVec.set! (idx + 1) (1, 1))
+    return none
+  match_expr e with
+  | HAdd.hAdd _ _ _ _ a b =>
+    let some va ← parseAffine? vars a | return none
+    let some vb ← parseAffine? vars b | return none
+    return some (addVec va vb)
+  | HSub.hSub _ _ _ _ a b =>
+    let some va ← parseAffine? vars a | return none
+    let some vb ← parseAffine? vars b | return none
+    return some (addVec va (scaleVec (-1, 1) vb))
+  | Neg.neg _ _ a =>
+    let some va ← parseAffine? vars a | return none
+    return some (scaleVec (-1, 1) va)
+  | HMul.hMul _ _ _ _ a b =>
+    if let some sa ← parseRatScalar? a then
+      let some vb ← parseAffine? vars b | return none
+      return some (scaleVec sa vb)
+    if let some sb ← parseRatScalar? b then
+      let some va ← parseAffine? vars a | return none
+      return some (scaleVec sb va)
+    return none
+  | _ => return none
+
+/-- Extract `(factorExpr, power)` pairs from a product expression `F₁ * F₂ ^ p * ...`. -/
+private partial def collectProdFactors (e : Expr) : MetaM (Array (Expr × Nat)) := do
+  let e ← instantiateMVars e
+  match_expr e with
+  | HMul.hMul _ _ _ _ a b =>
+    let fa ← collectProdFactors a
+    let fb ← collectProdFactors b
+    return fa ++ fb
+  | HPow.hPow _ _ _ _ a n =>
+    if let some nv := n.rawNatLit? then
+      return #[(a, nv)]
+    match_expr n with
+    | OfNat.ofNat _ nlit _ =>
+      if let some nv := nlit.rawNatLit? then
+        return #[(a, nv)]
+      return #[(e, 1)]
+    | _ => return #[(e, 1)]
+  | _ => return #[(e, 1)]
+
+/-- Parse LHS `1 / (F₁ * ...)` or `(F₁ * ...)⁻¹` into `(factorExpr, vec, power)` list. -/
+private def parseLhsDenom (vars : Array FVarId) (lhs : Expr) :
+    MetaM (Option (Array (Expr × AffVec × Nat))) := do
+  let lhs ← instantiateMVars lhs
+  let denomOpt? ← match_expr lhs with
+    | HDiv.hDiv _ _ _ _ num den =>
+      let some sc ← parseRatScalar? num | pure none
+      if sc == (1, 1) then pure (some den) else pure none
+    | Inv.inv _ _ den => pure (some den)
+    | _ => pure none
+  let some den := denomOpt? | return none
+  let rawFactors ← collectProdFactors den
+  let mut out := #[]
+  for (f, pw) in rawFactors do
+    if pw == 0 then continue
+    let some vec ← parseAffine? vars f | return none
+    out := out.push (f, vec, pw)
+  return some out
+
+private def qType : Expr :=
+  mkApp2 (mkConst ``Prod [Level.zero, Level.zero]) (mkConst ``Int) (mkConst ``Nat)
+
+private def mkPairExpr (a b : Expr) (tyA tyB : Expr) : Expr :=
+  mkApp4 (mkConst ``Prod.mk [Level.zero, Level.zero]) tyA tyB a b
+
+private def mkQExpr (num : Int) (den : Nat) : Expr :=
+  let denMinus1 := if den == 0 then 0 else den - 1
+  let numE : Expr := if num >= 0 then
+    mkApp (mkConst ``Int.ofNat) (mkRawNatLit num.natAbs)
+  else
+    mkApp (mkConst ``Int.negOfNat) (mkRawNatLit num.natAbs)
+  let denE := mkRawNatLit denMinus1
+  mkPairExpr numE denE (mkConst ``Int) (mkConst ``Nat)
+
+private def parseJsonPair? (j : Json) : Except String (Int × Nat) := do
+  let arr ← j.getArr?
+  if h : arr.size = 2 then
+    let num ← arr[0].getInt?
+    let den ← arr[1].getNat?
+    return (num, den)
+  else
+    throw "Expected [num, den] pair"
+
+private def callFoldOracle (H : Array AffVec) (initM : Array Nat) : IO Json := do
+  let hJson := Json.arr (H.map fun vec =>
+    Json.arr (vec.map fun (p, q) => Json.arr #[Json.num p, Json.num (Int.ofNat q)]))
+  let mJson := Json.arr (initM.map fun m => Json.num (Int.ofNat m))
+  let req := Json.mkObj [("H", hJson), ("initM", mJson)]
+  let child ← IO.Process.spawn {
+    cmd := "python"
+    args := #["fold_oracle.py"]
+    stdin := .piped
+    stdout := .piped
+    stderr := .piped
+  }
+  child.stdin.putStr req.compress
+  child.stdin.flush
+  let (_, child) ← child.takeStdin
+  let stdout ← child.stdout.readToEnd
+  let stderr ← child.stderr.readToEnd
+  let rc ← child.wait
+  if rc != 0 then
+    throw <| IO.userError s!"fold_oracle.py failed (exit {rc}): {stderr}"
+  match Json.parse stdout with
+  | .ok j => return j
+  | .error e => throw <| IO.userError s!"Invalid JSON from fold_oracle.py: {e}\n{stdout}"
+
+private def jsonToFoldStep (j : Json) : Except String FoldStep := do
+  let kind ← (← j.getObjVal? "kind").getStr?
+  match kind with
+  | "keep" => return FoldStep.keep
+  | "moveB" =>
+    let circArr ← (← j.getObjVal? "circuit").getArr?
+    let mut circ := []
+    for item in circArr.toList.reverse do
+      let arr ← item.getArr?
+      if h : arr.size = 2 then
+        let idx ← arr[0].getNat?
+        let (p, q) ← parseJsonPair? arr[1]
+        circ := (idx, (p, if q == 0 then 0 else q - 1)) :: circ
+      else throw "Bad circuit item"
+    let (dp, dq) ← parseJsonPair? (← j.getObjVal? "delta")
+    return FoldStep.moveB circ (dp, if dq == 0 then 0 else dq - 1)
+  | "moveC" =>
+    let circArr ← (← j.getObjVal? "circuitRest").getArr?
+    let mut circ := []
+    for item in circArr.toList.reverse do
+      let arr ← item.getArr?
+      if h : arr.size = 2 then
+        let idx ← arr[0].getNat?
+        let (p, q) ← parseJsonPair? arr[1]
+        circ := (idx, (p, if q == 0 then 0 else q - 1)) :: circ
+      else throw "Bad circuitRest item"
+    let jMax ← (← j.getObjVal? "jMax").getNat?
+    return FoldStep.moveC circ jMax
+  | other => throw s!"Unknown step kind: {other}"
+
+private def jsonToTarget (j : Json) : Except String (List (List Nat × Q)) := do
+  let arr ← j.getArr?
+  let mut out := []
+  for item in arr.toList.reverse do
+    let pair ← item.getArr?
+    if h : pair.size = 2 then
+      let mArr ← pair[0].getArr?
+      let m ← mArr.toList.mapM (·.getNat?)
+      let (cp, cq) ← parseJsonPair? pair[1]
+      out := (m, (cp, if cq == 0 then 0 else cq - 1)) :: out
+    else throw "Bad target item"
+  return out
+
+private def foldStepToExpr : FoldStep → Expr
+  | FoldStep.keep => mkConst ``FoldStep.keep
+  | FoldStep.moveB circ delta =>
+    let pairTy := mkApp2 (mkConst ``Prod [Level.zero, Level.zero]) (mkConst ``Nat) qType
+    let circE := mkListLitHelper pairTy (circ.map fun (idx, (p, q)) =>
+      mkPairExpr (mkRawNatLit idx) (mkQExpr p (q + 1)) (mkConst ``Nat) qType)
+    mkApp2 (mkConst ``FoldStep.moveB) circE (mkQExpr delta.1 (delta.2 + 1))
+  | FoldStep.moveC circRest jMax =>
+    let pairTy := mkApp2 (mkConst ``Prod [Level.zero, Level.zero]) (mkConst ``Nat) qType
+    let circE := mkListLitHelper pairTy (circRest.map fun (idx, (p, q)) =>
+      mkPairExpr (mkRawNatLit idx) (mkQExpr p (q + 1)) (mkConst ``Nat) qType)
+    mkApp2 (mkConst ``FoldStep.moveC) circE (mkRawNatLit jMax)
+where
+  mkListLitHelper (ty : Expr) : List Expr → Expr
+    | [] => mkApp (mkConst ``List.nil [Level.zero]) ty
+    | x :: xs => mkApp3 (mkConst ``List.cons [Level.zero]) ty x (mkListLitHelper ty xs)
+
+private def mkListLit (ty : Expr) : List Expr → Expr
+  | [] => mkApp (mkConst ``List.nil [Level.zero]) ty
+  | x :: xs => mkApp3 (mkConst ``List.cons [Level.zero]) ty x (mkListLit ty xs)
+
+private def mkNatExpr (n : Nat) : Expr :=
+  mkRawNatLit n
+
+elab "fold_pfd" : tactic => withMainContext do
+  let goal ← getMainGoal
+  let tgt ← whnfR (← goal.getType)
+  let some (_, lhs, _rhs) := tgt.eq? | throwError "fold_pfd: goal must be an equality `lhs = rhs`"
+  let lctx ← getLCtx
+  let mut vars : Array FVarId := #[]
+  for decl in lctx do
+    if !decl.isImplementationDetail then
+      if (← isDefEq decl.type (mkConst ``Rat)) then
+        vars := vars.push decl.fvarId
+
+  let some rawDen := ← parseLhsDenom vars lhs
+    | throwError "fold_pfd: could not parse LHS as `1 / (H_1 * ... * H_k)` in Rat variables"
+
+  let mut H : Array AffVec := #[]
+  let mut H_exprs : Array Expr := #[]
+  let mut initM : Array Nat := #[]
+  for (fexpr, vec, pw) in rawDen do
+    if let some idx := H.findIdx? (· == vec) then
+      initM := initM.set! idx (initM[idx]! + pw)
+    else
+      H := H.push vec
+      H_exprs := H_exprs.push fexpr
+      initM := initM.push pw
+
+  let certJson ← callFoldOracle H initM
+  let stepsJson ← match certJson.getObjVal? "steps" >>= (·.getArr?) with
+    | .ok a => pure a
+    | .error e => throwError "fold_pfd: missing steps in oracle output: {e}"
+  let targetJson ← match certJson.getObjVal? "target" with
+    | .ok t => pure t
+    | .error e => throwError "fold_pfd: missing target in oracle output: {e}"
+
+  let steps ← match stepsJson.toList.mapM jsonToFoldStep with
+    | .ok s => pure s
+    | .error e => throwError "fold_pfd: bad step JSON: {e}"
+  let target ← match jsonToTarget targetJson with
+    | .ok t => pure t
+    | .error e => throwError "fold_pfd: bad target JSON: {e}"
+
+  let listQTy := mkApp (mkConst ``List [Level.zero]) qType
+  let listNatTy := mkApp (mkConst ``List [Level.zero]) (mkConst ``Nat)
+  let termTy := mkApp2 (mkConst ``Prod [Level.zero, Level.zero]) listNatTy qType
+
+  let hExpr := mkListLit listQTy (H.toList.map fun vec =>
+    mkListLit qType (vec.toList.map fun (p, q) => mkQExpr p q))
+  let varsExpr := mkListLit (mkConst ``Rat) (vars.toList.map mkFVar)
+  let initMExpr := mkListLit (mkConst ``Nat) (initM.toList.map mkNatExpr)
+  let stepsExpr := mkListLit (mkConst ``FoldStep) (steps.map foldStepToExpr)
+  let targetExpr := mkListLit termTy (target.map fun (m, (cp, cq)) =>
+    mkPairExpr (mkListLit (mkConst ``Nat) (m.map mkNatExpr)) (mkQExpr cp (cq + 1)) listNatTy qType)
+
+  let evalLam ← withLocalDeclD `v listQTy fun vVar => do
+    mkLambdaFVars #[vVar] (← mkAppM ``evalAffine #[vVar, varsExpr])
+  let hsExpr ← mkAppM ``List.map #[evalLam, hExpr]
+  let lhsFold ← mkAppM ``evalInvProd #[hsExpr, initMExpr]
+  let rhsFold ← mkAppM ``evalTerms #[hsExpr, targetExpr]
+  let hFoldEq ← mkAppM ``Eq #[lhsFold, rhsFold]
+
+  -- Prove hnz : ∀ j < H.length, evalAffine (H.getD j []) vars ≠ 0
+  let hnzTy ← withLocalDeclD `j (mkConst ``Nat) fun jVar => do
+    let hLen ← mkAppM ``List.length #[hExpr]
+    let hjTy ← mkAppM ``LT.lt #[jVar, hLen]
+    withLocalDeclD `hj hjTy fun hjVar => do
+      let emptyQ := mkListLit qType []
+      let hGet ← mkAppM ``List.getD #[hExpr, jVar, emptyQ]
+      let evalE ← mkAppM ``evalAffine #[hGet, varsExpr]
+      let zeroRat := mkApp3 (mkConst ``OfNat.ofNat [Level.zero]) (mkConst ``Rat) (mkRawNatLit 0)
+        (mkApp (mkConst ``Rat.instOfNat) (mkRawNatLit 0))
+      let neZero ← mkAppM ``Ne #[evalE, zeroRat]
+      mkForallFVars #[jVar, hjVar] neZero
+  let hnzMVar ← mkFreshExprMVar hnzTy
+
+  let savedGoals ← getGoals
+  setGoals [hnzMVar.mvarId!]
+  evalTactic (← `(tactic| intro _ hj; simp only [List.length_cons, List.length_nil] at hj))
+  for _ in [:H.size] do
+    evalTactic (← `(tactic| cases ‹Nat›))
+    evalTactic (← `(tactic|
+      (simp only [List.getD_eq_getElem?_getD, List.getElem?_cons_zero, Option.getD_some,
+        evalAffine, evalAffine.dot, qToRat]; grind)))
+    evalTactic (← `(tactic| simp only [List.getD_eq_getElem?_getD, List.getElem?_cons_succ] at *))
+  evalTactic (← `(tactic| omega))
+
+  let hinitProof ← mkEqRefl (mkNatExpr H.size)
+  let hverProof ← mkEqRefl (mkConst ``Bool.true)
+  let hFoldProof ← mkAppM ``fold_dag_sound
+    #[hExpr, varsExpr, initMExpr, stepsExpr, targetExpr, hinitProof, hnzMVar, hverProof]
+
+  -- Assert hFoldProof as a local hypothesis `hFold`
+  setGoals savedGoals
+  let goal ← getMainGoal
+  let goal' ← goal.assert `hFold hFoldEq hFoldProof
+  let (_, goal'') ← goal'.intro1P
+  setGoals [goal'']
+  let hFoldId := mkIdent `hFold
+
+  -- Unfold `evalInvProd`, `evalTerms`, `List.map` on `hFold` (keeping `evalAffine` intact)
+  evalTactic (← `(tactic|
+    simp only [List.map_cons, List.map_nil, evalInvProd, evalTerms] at $hFoldId:ident))
+
+  -- Prove and rewrite each `evalAffine H[j] vars = H_exprs[j]` cleanly via `assert`
+  for j in [:H.size] do
+    let vecE := mkListLit qType (H[j]!.toList.map fun (p, q) => mkQExpr p q)
+    let evalJ ← mkAppM ``evalAffine #[vecE, varsExpr]
+    let eqJ ← mkAppM ``Eq #[evalJ, H_exprs[j]!]
+    let mv ← mkFreshExprMVar eqJ
+    let curG ← getMainGoal
+    setGoals [mv.mvarId!]
+    evalTactic (← `(tactic| simp only [evalAffine, evalAffine.dot, qToRat]; grind))
+    let g1 ← curG.assert `hAffTmp eqJ mv
+    let (_, g2) ← g1.intro1P
+    setGoals [g2]
+    let hAffId := mkIdent `hAffTmp
+    evalTactic (← `(tactic| rw [$hAffId:ident] at $hFoldId:ident; clear $hAffId:ident))
+
+  -- Pass 1: split all `(A * B)⁻¹` and `1 / A` BEFORE any distribution so denominators stay atomic!
+  evalTactic (← `(tactic|
+    simp only [qToRat, rat_q_int_one, rat_q_neg_int_one, rat_one_div, rat_div_eq_mul_inv,
+      rat_q_int_inv_one, rat_q_neg_int_inv_one, rat_inv_mul, rat_inv_pow, rat_pow_one,
+      rat_pow_zero, rat_pow_succ_mul] at $hFoldId:ident ⊢))
+  -- Pass 2: distribute products of sums of already-reduced terms and clean ±1 / 0
+  evalTactic (← `(tactic|
+    simp only [Rat.sub_eq_add_neg, rat_neg_add, rat_natCast_one, rat_inv_one, rat_neg_one_mul,
+      rat_mul_one, rat_one_mul, rat_add_zero, rat_zero_add, Rat.mul_add, Rat.add_mul,
+      Rat.mul_neg, Rat.neg_mul, Rat.neg_neg] at $hFoldId:ident ⊢))
+  evalTactic (← `(tactic| refine Eq.trans ?_ (Eq.trans $hFoldId:ident ?_) <;> ac_rfl))
+
+end FoldLean.Tactic

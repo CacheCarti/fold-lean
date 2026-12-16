@@ -1,0 +1,6 @@
+name = "fold_lean"
+version = "0.1.0"
+defaultTargets = ["FoldLean"]
+
+[[lean_lib]]
+name = "FoldLean"

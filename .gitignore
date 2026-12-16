@@ -1,0 +1,7 @@
+.lake/
+__pycache__/
+*.pyc
+_*.lean
+BenchCerts.lean
+GeneratedDemos.lean
+TestGrind2v.lean
