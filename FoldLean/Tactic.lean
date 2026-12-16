@@ -4,6 +4,8 @@ import FoldLean.Core
 import FoldLean.Q
 import FoldLean.Proofs
 import FoldLean.Bridge
+import FoldLean.BitVec
+import FoldLean.BitVecProofs
 
 namespace FoldLean.Tactic
 
@@ -364,5 +366,152 @@ elab "fold_pfd" : tactic => withMainContext do
       rat_mul_one, rat_one_mul, rat_add_zero, rat_zero_add, Rat.mul_add, Rat.add_mul,
       Rat.mul_neg, Rat.neg_mul, Rat.neg_neg] at $hFoldId:ident ⊢))
   evalTactic (← `(tactic| refine Eq.trans ?_ (Eq.trans $hFoldId:ident ?_) <;> ac_rfl))
+
+private def parseGateOp? (e : Expr) : Option FoldLean.BitVec.GateOp :=
+  if e.isConstOf ``FoldLean.BitVec.GateOp.buf then some .buf
+  else if e.isConstOf ``FoldLean.BitVec.GateOp.not then some .not
+  else if e.isConstOf ``FoldLean.BitVec.GateOp.and then some .and
+  else if e.isConstOf ``FoldLean.BitVec.GateOp.nand then some .nand
+  else if e.isConstOf ``FoldLean.BitVec.GateOp.xor then some .xor
+  else if e.isConstOf ``FoldLean.BitVec.GateOp.xnor then some .xnor
+  else if e.isConstOf ``FoldLean.BitVec.GateOp.or then some .or
+  else if e.isConstOf ``FoldLean.BitVec.GateOp.nor then some .nor
+  else none
+
+private def parseGate? (e : Expr) : MetaM (Option FoldLean.BitVec.Gate) := do
+  let e ← whnf e
+  if e.isAppOfArity ``FoldLean.BitVec.Gate.mk 4 then
+    let args := e.getAppArgs
+    let opE ← whnf args[0]!
+    let some op := parseGateOp? opE | return none
+    let some out := (← whnf args[1]!).rawNatLit? | return none
+    let some in0 := (← whnf args[2]!).rawNatLit? | return none
+    let some in1 := (← whnf args[3]!).rawNatLit? | return none
+    return some ⟨op, out, in0, in1⟩
+  return none
+
+private partial def parseGateList? (e : Expr) : MetaM (Option (Array FoldLean.BitVec.Gate)) := do
+  let mut cur := e
+  let mut acc := #[]
+  while true do
+    cur ← whnf cur
+    if cur.isAppOfArity ``List.nil 1 then
+      return some acc
+    else if cur.isAppOfArity ``List.cons 3 then
+      let args := cur.getAppArgs
+      let some g ← parseGate? args[1]! | return none
+      acc := acc.push g
+      cur := args[2]!
+    else
+      return none
+  return none
+
+private def compressToMacros (gs : Array FoldLean.BitVec.Gate) : Array FoldLean.BitVec.MacroStep := Id.run do
+  let mut out := #[]
+  let mut i := 0
+  let n := gs.size
+  while i < n do
+    if i + 4 < n then
+      let g0 := gs[i]!
+      let g1 := gs[i + 1]!
+      let g2 := gs[i + 2]!
+      let g3 := gs[i + 3]!
+      let g4 := gs[i + 4]!
+      if g0.op == .or && g1.op == .and && g2.op == .and && g3.op == .xor && g4.op == .xor &&
+         g0.in0 == g2.out && g0.in1 == g1.out &&
+         g1.in0 == g4.out && g1.in1 == g3.in1 &&
+         g2.in0 == g4.in0 && g2.in1 == g4.in1 &&
+         g3.in0 == g4.out && g0.out != g3.out &&
+         g0.out < 1048575 && g3.out < 1048575 then
+        out := out.push (.fa g0.out g1.out g2.out g3.out g4.out g4.in0 g4.in1 g3.in1)
+        i := i + 5
+        continue
+    if i + 1 < n then
+      let g0 := gs[i]!
+      let g1 := gs[i + 1]!
+      if g0.op == .and && g1.op == .xor &&
+         g0.in0 == g1.in0 && g0.in1 == g1.in1 && g0.out != g1.out &&
+         g0.out < 1048575 && g1.out < 1048575 then
+        out := out.push (.ha g0.out g1.out g0.in0 g0.in1)
+        i := i + 2
+        continue
+    out := out.push (.gate gs[i]!)
+    i := i + 1
+  return out
+
+private def macroStepToExpr (m : FoldLean.BitVec.MacroStep) : Expr :=
+  match m with
+  | .gate g =>
+    let opE := match g.op with
+      | .buf => mkConst ``FoldLean.BitVec.GateOp.buf
+      | .not => mkConst ``FoldLean.BitVec.GateOp.not
+      | .and => mkConst ``FoldLean.BitVec.GateOp.and
+      | .nand => mkConst ``FoldLean.BitVec.GateOp.nand
+      | .xor => mkConst ``FoldLean.BitVec.GateOp.xor
+      | .xnor => mkConst ``FoldLean.BitVec.GateOp.xnor
+      | .or => mkConst ``FoldLean.BitVec.GateOp.or
+      | .nor => mkConst ``FoldLean.BitVec.GateOp.nor
+    let gateE := mkAppN (mkConst ``FoldLean.BitVec.Gate.mk)
+      #[opE, mkNatLit g.out, mkNatLit g.in0, mkNatLit g.in1]
+    mkApp (mkConst ``FoldLean.BitVec.MacroStep.gate) gateE
+  | .ha c s x y =>
+    mkAppN (mkConst ``FoldLean.BitVec.MacroStep.ha)
+      #[mkNatLit c, mkNatLit s, mkNatLit x, mkNatLit y]
+  | .fa cout c2 c1 s t1 x y cin =>
+    mkAppN (mkConst ``FoldLean.BitVec.MacroStep.fa)
+      #[mkNatLit cout, mkNatLit c2, mkNatLit c1, mkNatLit s, mkNatLit t1,
+        mkNatLit x, mkNatLit y, mkNatLit cin]
+
+/--
+`fold_bv_mul` discharges hardware multiplier equivalence goals of the form:
+- `evalBits env zBits = evalBits env aBits * evalBits env bBits` (given `ValidEnv env` and `GatesHold env gatesRev` in context), or
+- `verifyMulExact gatesRev aBits bBits zBits = true`,
+by applying `FoldLean.BitVec.verifyMulExact_sound` and handing `Eq.refl true` directly to Lean's kernel
+(skipping slow `MetaM` `isDefEq` reduction).
+-/
+elab "fold_bv_mul" : tactic => withMainContext do
+  let goal ← getMainGoal
+  let tgt ← instantiateMVars (← goal.getType)
+  if let some (_, lhs, rhs) := tgt.eq? then
+    if lhs.isAppOfArity ``FoldLean.BitVec.verifyMulExact 4 && rhs.isConstOf ``Bool.true then
+      goal.assign (mkAppN (mkConst ``Eq.refl [1]) #[mkConst ``Bool, mkConst ``Bool.true])
+      return
+    if rhs.isAppOf ``HMul.hMul then
+      let mut hEnvOpt : Option Expr := none
+      let mut hGatesOpt : Option (Expr × Expr) := none
+      for ldecl in ← getLCtx do
+        if ldecl.isImplementationDetail then continue
+        let ty ← instantiateMVars ldecl.type
+        if ty.isAppOfArity ``FoldLean.BitVec.ValidEnv 1 then
+          hEnvOpt := some ldecl.toExpr
+        else if ty.isAppOfArity ``FoldLean.BitVec.GatesHold 2 then
+          let gs := ty.getAppArgs[1]!
+          hGatesOpt := some (gs, ldecl.toExpr)
+      let some hEnv := hEnvOpt | throwError "fold_bv_mul: missing hypothesis `ValidEnv env` in context"
+      let some (gatesRev, hGates) := hGatesOpt | throwError "fold_bv_mul: missing hypothesis `GatesHold env gatesRev` in context"
+      let lhsArgs := lhs.getAppArgs
+      let rhsArgs := rhs.getAppArgs
+      if lhsArgs.size == 2 && rhsArgs.size >= 6 then
+        let env := lhsArgs[0]!
+        let zBits := lhsArgs[1]!
+        let mulL := rhsArgs[4]!
+        let mulR := rhsArgs[5]!
+        if mulL.isAppOfArity ``FoldLean.BitVec.evalBits 2 && mulR.isAppOfArity ``FoldLean.BitVec.evalBits 2 then
+          let aBits := mulL.getAppArgs[1]!
+          let bBits := mulR.getAppArgs[1]!
+          let reflTrue := mkAppN (mkConst ``Eq.refl [1]) #[mkConst ``Bool, mkConst ``Bool.true]
+          if let some gsArr ← parseGateList? gatesRev then
+            let macros := compressToMacros gsArr
+            let macroType := mkConst ``FoldLean.BitVec.MacroStep
+            let macrosExpr := mkListLit macroType (macros.toList.map macroStepToExpr)
+            let prf := mkAppN (mkConst ``FoldLean.BitVec.verifyMulMacro_sound)
+              #[env, hEnv, macrosExpr, gatesRev, aBits, bBits, zBits, hGates, reflTrue]
+            goal.assign prf
+            return
+          let prf := mkAppN (mkConst ``FoldLean.BitVec.verifyMulExact_sound)
+            #[env, hEnv, gatesRev, aBits, bBits, zBits, hGates, reflTrue]
+          goal.assign prf
+          return
+  throwError "fold_bv_mul: expected goal `evalBits env zBits = evalBits env aBits * evalBits env bBits` or `verifyMulExact ... = true`"
 
 end FoldLean.Tactic

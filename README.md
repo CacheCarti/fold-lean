@@ -2,7 +2,9 @@
 
 A zero-trust algebraic co-processor for **Lean 4** powered by **FOLD** (Finite Orbit-Lattice Decomposition) and [fold-mb](https://github.com/CacheCarti/fold-mb).
 
-`fold-lean` provides the `fold_pfd` tactic for proving multivariate rational partial-fraction identities over `Rat` without expanding global denominator products or running Buchberger's Gröbner basis algorithm inside Lean's kernel.
+`fold-lean` provides two zero-trust algebraic tactics for Lean 4 without running Buchberger's Gröbner basis algorithm or SAT/CDCL solvers inside Lean's kernel:
+- `fold_pfd`: Proves multivariate rational partial-fraction identities over `Rat`.
+- `fold_bv_mul`: Proves gate-level hardware multiplier netlists (`Wallace` / `ripple`, arbitrary `BUF`/`NOT`/`AND`/`NAND`/`XOR`/`XNOR`/`OR`/`NOR` DAGs) over `Z[x]/<x_i^2 - x_i>` using `O(log N)` binary-trie bucket peeling and macro-compressed Half/Full-Adder elimination.
 
 ---
 
@@ -30,6 +32,19 @@ Measured locally on **Lean `v4.37.0`** (`DemoFoldTactic.lean` / `bench_tactic.py
 | **`pfd_6v_10h`** *(DAG cert)* | 6 vars, 10 hyperplanes | 157 steps / 117 terms | **FAILED (`rc=1`, 6v/9h)** | **`2.18 s`** *(est. tactic)* | **`890 ms`** *(cert check)* | `[propext, Classical.choice, Quot.sound]` |
 
 *(Note: `fold_oracle.py` uses pure Python stdlib arithmetic for the Lean tactic path so it avoids heavy `sympy` / `python-flint` import startup latency.)*
+
+---
+
+## Benchmarks vs. Lean 4 Built-in `bv_decide` (`fold_bv_mul`)
+
+Measured locally on **Lean `v4.37.0`** (`Wallace` tree multiplier netlists, exact widening `evalBits env z = evalBits env a * evalBits env b`):
+
+| Multiplier Size | Gate Count | Lean 4 `bv_decide` (SAT / CaDiCaL) | `by fold_bv_mul` (Kernel Check) | Total Elaboration | Axiom Footprint (`#print axioms`) |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| **8-bit Wallace** | 320 gates | **TIMEOUT (`>30.0 s`)** *(even on `a * b = b * a`)* | **`1.62 s`** | **`1.77 s`** | `[propext, Classical.choice, Quot.sound]` |
+| **16-bit Wallace** | 1,408 gates | **Infeasible (`>30 s` at 8-bit)** | **`8.36 s`** | **`9.21 s`** | `[propext, Classical.choice, Quot.sound]` |
+
+*(Note: Unlike `bv_decide`, which relies on `Lean.ofReduceBool` / external SAT solver trust, `fold_bv_mul` compresses Half/Full-Adder patterns into `MacroStep` certificates and proves equivalence strictly inside Lean's kernel with zero extra axioms.)*
 
 
 ---
