@@ -37,11 +37,21 @@ theorem rat_q_neg_int_inv_one (n : Nat) : ((Int.negOfNat n : Int) : Rat) * (((0 
   have : ((Int.negOfNat n : Int) : Rat) = -(n : Rat) := by exact_mod_cast rfl
   rw [this]; grind
 
+theorem rat_ofNat (n : Nat) : ((Int.ofNat n : Int) : Rat) = (n : Rat) := by
+  exact_mod_cast rfl
+
+theorem rat_negOfNat (n : Nat) : ((Int.negOfNat n : Int) : Rat) = -(n : Rat) := by
+  exact_mod_cast rfl
+
+theorem rat_natCast_add (a b : Nat) : ((a + b : Nat) : Rat) = (a : Rat) + (b : Rat) := by
+  exact_mod_cast rfl
+
+theorem rat_q_zero_add_one : ((0 + 1 : Nat) : Rat) = 1 := rfl
 theorem rat_natCast_one : ((1 : Nat) : Rat) = 1 := rfl
 theorem rat_inv_one : (1 : Rat)⁻¹ = 1 := Lean.Grind.Field.inv_one
 
 theorem rat_div_one (a : Rat) : a / 1 = a := by
-  rw [Rat.div_def, rat_inv_one, rat_mul_one]
+  rw [Rat.div_def, Lean.Grind.Field.inv_one, Rat.mul_one]
 
 theorem rat_q_neg_div_one (n : Nat) : ((Int.negOfNat n : Int) : Rat) / 1 = -(n : Rat) := by
   have hcast : ((Int.negOfNat n : Int) : Rat) = -(n : Rat) := by exact_mod_cast rfl

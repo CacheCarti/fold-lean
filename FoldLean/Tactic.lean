@@ -344,13 +344,9 @@ elab "fold_pfd" : tactic => withMainContext do
   for _ in [:H.size] do
     evalTactic (← `(tactic| cases ‹Nat›))
     evalTactic (← `(tactic|
-      (dsimp only [List.getD_eq_getElem?_getD, List.getElem?_cons_zero, Option.getD_some,
-        evalAffine, evalAffine.dot, qToRat]
-       try rw [rat_q_neg_div_one]
-       try rw [rat_q_pos_div_one]
-       try (simp only [rat_div_one, rat_one_mul, Rat.add_zero, Rat.zero_add, Rat.sub_eq_add_neg, Rat.add_comm, Rat.add_assoc] at *)
-       try assumption
-       try grind)))
+      (simp only [List.getD_eq_getElem?_getD, List.getElem?_cons_zero, Option.getD_some,
+        evalAffine, evalAffine.dot, qToRat, rat_q_int_one, rat_q_neg_int_one]
+       grind)))
     evalTactic (← `(tactic| try simp only [List.getD_eq_getElem?_getD, List.getElem?_cons_succ] at *))
   evalTactic (← `(tactic| omega))
 
@@ -380,12 +376,8 @@ elab "fold_pfd" : tactic => withMainContext do
     let curG ← getMainGoal
     setGoals [mv.mvarId!]
     evalTactic (← `(tactic|
-      (dsimp only [evalAffine, evalAffine.dot, qToRat]
-       try rw [rat_q_neg_div_one]
-       try rw [rat_q_pos_div_one]
-       simp only [rat_div_one, rat_one_mul, Rat.add_zero, Rat.zero_add, Rat.sub_eq_add_neg, Rat.add_comm, Rat.add_assoc]
-       try rfl
-       try grind)))
+      (simp only [evalAffine, evalAffine.dot, qToRat, rat_q_int_one, rat_q_neg_int_one]
+       grind)))
     let g1 ← curG.assert `hAffTmp eqJ mv
     let (_, g2) ← g1.intro1P
     setGoals [g2]
@@ -394,9 +386,9 @@ elab "fold_pfd" : tactic => withMainContext do
 
   -- Pass 1: split all `(A * B)⁻¹` and `1 / A` BEFORE any distribution so denominators stay atomic!
   evalTactic (← `(tactic|
-    try simp only [qToRat, rat_q_int_one, rat_q_neg_int_one, rat_one_div, rat_div_eq_mul_inv,
-      rat_q_int_inv_one, rat_q_neg_int_inv_one, rat_inv_mul, rat_inv_pow, rat_pow_one,
-      rat_pow_zero, rat_pow_succ_mul] at $hFoldId:ident ⊢))
+    try simp only [qToRat, rat_q_int_inv_one, rat_q_neg_int_inv_one, rat_q_int_one, rat_q_neg_int_one,
+      rat_one_div, rat_div_eq_mul_inv, rat_inv_mul, rat_inv_pow, rat_pow_one, rat_pow_zero,
+      rat_pow_succ_mul, rat_q_zero_add_one, rat_inv_one, rat_ofNat, rat_negOfNat, rat_natCast_add] at $hFoldId:ident ⊢))
   -- Pass 2: distribute products of sums of already-reduced terms and clean ±1 / 0
   evalTactic (← `(tactic|
     try simp only [Rat.sub_eq_add_neg, rat_neg_add, rat_natCast_one, rat_inv_one, rat_neg_one_mul,
@@ -405,8 +397,8 @@ elab "fold_pfd" : tactic => withMainContext do
   evalTactic (← `(tactic|
     first
     | exact $hFoldId:ident
-    | (refine Eq.trans ?_ (Eq.trans $hFoldId:ident ?_) <;> try ac_rfl; try grind)
-    | (rw [$hFoldId:ident]; try ac_rfl; try grind)))
+    | (refine Eq.trans ?_ (Eq.trans $hFoldId:ident ?_) <;> (first | ac_rfl | grind))
+    | (rw [$hFoldId:ident]; first | ac_rfl | grind)))
 
 private def parseGateOp? (e : Expr) : Option FoldLean.BitVec.GateOp :=
   if e.isConstOf ``FoldLean.BitVec.GateOp.buf then some .buf
