@@ -152,29 +152,51 @@ private def parseJsonPair? (j : Json) : Except String (Int × Nat) := do
   else
     throw "Expected [num, den] pair"
 
+private def getPythonCmd : IO String := do
+  if let some p ← IO.getEnv "FOLD_PYTHON" then
+    return p
+  try
+    let res ← IO.Process.run { cmd := "python3", args := #["--version"] }
+    if res.length > 0 then return "python3"
+  catch _ => pure ()
+  try
+    let res ← IO.Process.run { cmd := "python", args := #["--version"] }
+    if res.length > 0 then return "python"
+  catch _ => pure ()
+  return "python"
+
+private def getOracleScript : IO String := do
+  if let some root ← IO.getEnv "FOLD_LEAN_ROOT" then
+    return s!"{root}/fold_oracle.py"
+  if (← System.FilePath.pathExists "fold_oracle.py") then
+    return "fold_oracle.py"
+  return "fold_oracle.py"
+
 private def callFoldOracle (H : Array AffVec) (initM : Array Nat) : IO Json := do
   let hJson := Json.arr (H.map fun vec =>
     Json.arr (vec.map fun (p, q) => Json.arr #[Json.num p, Json.num (Int.ofNat q)]))
   let mJson := Json.arr (initM.map fun m => Json.num (Int.ofNat m))
   let req := Json.mkObj [("H", hJson), ("initM", mJson)]
+  let pyCmd ← getPythonCmd
+  let oracleScript ← getOracleScript
   let child ← IO.Process.spawn {
-    cmd := "python"
-    args := #["fold_oracle.py"]
+    cmd := pyCmd
+    args := #[oracleScript]
     stdin := .piped
     stdout := .piped
     stderr := .piped
   }
-  child.stdin.putStr req.compress
+  child.stdin.putStr (req.compress ++ "\n")
   child.stdin.flush
   let (_, child) ← child.takeStdin
   let stdout ← child.stdout.readToEnd
   let stderr ← child.stderr.readToEnd
   let rc ← child.wait
   if rc != 0 then
-    throw <| IO.userError s!"fold_oracle.py failed (exit {rc}): {stderr}"
+    throw <| IO.userError s!"{oracleScript} failed (exit {rc}): {stderr}"
   match Json.parse stdout with
   | .ok j => return j
-  | .error e => throw <| IO.userError s!"Invalid JSON from fold_oracle.py: {e}\n{stdout}"
+  | .error e => throw <| IO.userError s!"Invalid JSON from {oracleScript}: {e}\n{stdout}"
 
 private def jsonToFoldStep (j : Json) : Except String FoldStep := do
   let kind ← (← j.getObjVal? "kind").getStr?
@@ -318,13 +340,18 @@ elab "fold_pfd" : tactic => withMainContext do
 
   let savedGoals ← getGoals
   setGoals [hnzMVar.mvarId!]
-  evalTactic (← `(tactic| intro _ hj; simp only [List.length_cons, List.length_nil] at hj))
+  evalTactic (← `(tactic| intro _ hj; try simp only [List.length_cons, List.length_nil] at hj))
   for _ in [:H.size] do
     evalTactic (← `(tactic| cases ‹Nat›))
     evalTactic (← `(tactic|
-      (simp only [List.getD_eq_getElem?_getD, List.getElem?_cons_zero, Option.getD_some,
-        evalAffine, evalAffine.dot, qToRat]; grind)))
-    evalTactic (← `(tactic| simp only [List.getD_eq_getElem?_getD, List.getElem?_cons_succ] at *))
+      (dsimp only [List.getD_eq_getElem?_getD, List.getElem?_cons_zero, Option.getD_some,
+        evalAffine, evalAffine.dot, qToRat]
+       try rw [rat_q_neg_div_one]
+       try rw [rat_q_pos_div_one]
+       try (simp only [rat_div_one, rat_one_mul, Rat.add_zero, Rat.zero_add, Rat.sub_eq_add_neg, Rat.add_comm, Rat.add_assoc] at *)
+       try assumption
+       try grind)))
+    evalTactic (← `(tactic| try simp only [List.getD_eq_getElem?_getD, List.getElem?_cons_succ] at *))
   evalTactic (← `(tactic| omega))
 
   let hinitProof ← mkEqRefl (mkNatExpr H.size)
@@ -352,7 +379,13 @@ elab "fold_pfd" : tactic => withMainContext do
     let mv ← mkFreshExprMVar eqJ
     let curG ← getMainGoal
     setGoals [mv.mvarId!]
-    evalTactic (← `(tactic| simp only [evalAffine, evalAffine.dot, qToRat]; grind))
+    evalTactic (← `(tactic|
+      (dsimp only [evalAffine, evalAffine.dot, qToRat]
+       try rw [rat_q_neg_div_one]
+       try rw [rat_q_pos_div_one]
+       simp only [rat_div_one, rat_one_mul, Rat.add_zero, Rat.zero_add, Rat.sub_eq_add_neg, Rat.add_comm, Rat.add_assoc]
+       try rfl
+       try grind)))
     let g1 ← curG.assert `hAffTmp eqJ mv
     let (_, g2) ← g1.intro1P
     setGoals [g2]
@@ -361,15 +394,19 @@ elab "fold_pfd" : tactic => withMainContext do
 
   -- Pass 1: split all `(A * B)⁻¹` and `1 / A` BEFORE any distribution so denominators stay atomic!
   evalTactic (← `(tactic|
-    simp only [qToRat, rat_q_int_one, rat_q_neg_int_one, rat_one_div, rat_div_eq_mul_inv,
+    try simp only [qToRat, rat_q_int_one, rat_q_neg_int_one, rat_one_div, rat_div_eq_mul_inv,
       rat_q_int_inv_one, rat_q_neg_int_inv_one, rat_inv_mul, rat_inv_pow, rat_pow_one,
       rat_pow_zero, rat_pow_succ_mul] at $hFoldId:ident ⊢))
   -- Pass 2: distribute products of sums of already-reduced terms and clean ±1 / 0
   evalTactic (← `(tactic|
-    simp only [Rat.sub_eq_add_neg, rat_neg_add, rat_natCast_one, rat_inv_one, rat_neg_one_mul,
+    try simp only [Rat.sub_eq_add_neg, rat_neg_add, rat_natCast_one, rat_inv_one, rat_neg_one_mul,
       rat_mul_one, rat_one_mul, rat_add_zero, rat_zero_add, Rat.mul_add, Rat.add_mul,
       Rat.mul_neg, Rat.neg_mul, Rat.neg_neg] at $hFoldId:ident ⊢))
-  evalTactic (← `(tactic| refine Eq.trans ?_ (Eq.trans $hFoldId:ident ?_) <;> ac_rfl))
+  evalTactic (← `(tactic|
+    first
+    | exact $hFoldId:ident
+    | (refine Eq.trans ?_ (Eq.trans $hFoldId:ident ?_) <;> try ac_rfl; try grind)
+    | (rw [$hFoldId:ident]; try ac_rfl; try grind)))
 
 private def parseGateOp? (e : Expr) : Option FoldLean.BitVec.GateOp :=
   if e.isConstOf ``FoldLean.BitVec.GateOp.buf then some .buf

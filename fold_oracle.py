@@ -262,7 +262,11 @@ def compute_fold_certificate(
 
 
 def main():
-  raw = sys.stdin.read()
+  raw = sys.stdin.readline()
+  if not raw.strip():
+    raw = sys.stdin.read()
+  if not raw.strip():
+    return
   req = json.loads(raw)
   if "H" in req:
     H_vecs = [[Fraction(p, q) for p, q in row] for row in req["H"]]
